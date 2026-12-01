@@ -36,7 +36,7 @@ function BackToLogin() {
   )
 }
 
-const REDIRECT_TO_LOGIN_DELAY = 10 * 1000
+const REDIRECT_TO_LOGIN_DELAY = 5 * 1000
 
 function ForgotPasswordSent({ email }: { email?: string }) {
   const navigate = useNavigate()
