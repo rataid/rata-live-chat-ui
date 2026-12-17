@@ -24,7 +24,6 @@ on:
 
 env:
   IMAGE_NAME: registry.rata.id/rata-live-chat-ui
-  K8S_NAMESPACE: rata-dynamic
 
 jobs:
   build:
@@ -116,6 +115,7 @@ jobs:
 
   # ==========================================
   # STAGE 2: DEPLOY NON-PROD (Sandbox & Beta)
+  # Namespace: rata-dynamic
   # ==========================================
   deploy-nonprod:
     needs: build
@@ -126,6 +126,7 @@ jobs:
     env:
       TARGET: ${{ needs.build.outputs.selected_env }}
       TAG: ${{ needs.build.outputs.image_tag }}
+      K8S_NAMESPACE: rata-dynamic
     steps:
       - uses: actions/checkout@v3
 
@@ -153,7 +154,7 @@ jobs:
         run: |
           OVERLAY_PATH="k8s/overlays/${TARGET}/rata-live-chat-ui"
 
-          echo "Updating Kustomize in $OVERLAY_PATH with tag $TAG"
+          echo "Updating Kustomize in $OVERLAY_PATH with tag $TAG (ns: $K8S_NAMESPACE)"
 
           if [ -d "$OVERLAY_PATH" ]; then
             cd "$OVERLAY_PATH"
@@ -171,7 +172,7 @@ jobs:
 
       - name: Verify Rollout
         run: |
-          kubectl rollout status deployment/rata-live-chat -n ${{ env.K8S_NAMESPACE }} --timeout=5m
+          kubectl rollout status deployment/rata-live-chat -n "$K8S_NAMESPACE" --timeout=5m
 
       - name: Generate Deployment Summary
         if: always()
@@ -189,6 +190,7 @@ jobs:
 
   # ==========================================
   # STAGE 3: DEPLOY PROD (Manual Production)
+  # Namespace: crm
   # ==========================================
   deploy-prod:
     needs: build
@@ -199,6 +201,7 @@ jobs:
     env:
       TARGET: ${{ needs.build.outputs.selected_env }}
       TAG: ${{ needs.build.outputs.image_tag }}
+      K8S_NAMESPACE: crm
     steps:
       - uses: actions/checkout@v3
 
@@ -222,7 +225,7 @@ jobs:
         run: |
           OVERLAY_PATH="k8s/overlays/production/rata-live-chat-ui"
 
-          echo "Updating Kustomize in $OVERLAY_PATH with tag $TAG"
+          echo "Updating Kustomize in $OVERLAY_PATH with tag $TAG (ns: $K8S_NAMESPACE)"
 
           if [ -d "$OVERLAY_PATH" ]; then
             cd "$OVERLAY_PATH"
@@ -240,7 +243,7 @@ jobs:
 
       - name: Verify Rollout
         run: |
-          kubectl rollout status deployment/rata-live-chat -n ${{ env.K8S_NAMESPACE }} --timeout=5m
+          kubectl rollout status deployment/rata-live-chat -n "$K8S_NAMESPACE" --timeout=5m
 
       - name: Generate Deployment Summary
         if: always()
