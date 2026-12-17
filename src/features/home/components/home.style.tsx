@@ -268,3 +268,7 @@ export const HistoryCollapseInner = styled.div.attrs({
 export const ContactUsButtonWrapper = styled(Button).attrs({
   className: tw`!h-auto !px-5 !py-[6px] !h-14`,
 })``
+
+export const ContactUsUnreadBadge = styled.span.attrs({
+  className: tw`ml-1 inline-flex h-7 min-w-[1.75rem] items-center justify-center rounded-full bg-danger px-1 text-base font-semibold leading-none text-white`,
+})``

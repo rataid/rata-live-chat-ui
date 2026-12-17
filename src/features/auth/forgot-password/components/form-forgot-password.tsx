@@ -1,5 +1,6 @@
+import { useEffect } from 'react'
 import { Controller } from 'react-hook-form'
-import { useActionData, useNavigation } from 'react-router-dom'
+import { useActionData, useNavigate, useNavigation } from 'react-router-dom'
 
 import { forgotPasswordSchema } from '@/model/user'
 import {
@@ -35,6 +36,36 @@ function BackToLogin() {
   )
 }
 
+const REDIRECT_TO_LOGIN_DELAY = 5 * 1000
+
+function ForgotPasswordSent({ email }: { email?: string }) {
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    const timer = setTimeout(
+      () => navigate('/login', { replace: true }),
+      REDIRECT_TO_LOGIN_DELAY
+    )
+
+    return () => clearTimeout(timer)
+  }, [navigate])
+
+  return (
+    <AuthCard>
+      <BackToLogin />
+      <AuthHeading className="!mb-0">
+        <AuthTitle>Cek Email Anda</AuthTitle>
+        <AuthSubtitle>
+          Jika email Anda sudah terdaftar, kami akan mengirimkan tautan atur
+          ulang kata sandi ke {email ? <strong>{email}</strong> : 'email Anda'}.
+          Silakan cek inbox Anda dan klik tautan untuk mengatur ulang kata
+          sandi.
+        </AuthSubtitle>
+      </AuthHeading>
+    </AuthCard>
+  )
+}
+
 export default function AuthFormForgotPassword() {
   const actionData = useActionData() as AuthForgotPasswordActionData | undefined
 
@@ -53,25 +84,7 @@ export default function AuthFormForgotPassword() {
   const isFilled = !!watch('email')
 
   if (actionData?.success) {
-    return (
-      <AuthCard>
-        <BackToLogin />
-        <AuthHeading className="!mb-0">
-          <AuthTitle>Cek Email Anda</AuthTitle>
-          <AuthSubtitle>
-            Jika email Anda sudah terdaftar, kami akan mengirimkan tautan atur
-            ulang kata sandi ke{' '}
-            {actionData.email ? (
-              <strong>{actionData.email}</strong>
-            ) : (
-              'email Anda'
-            )}
-            . Silakan cek inbox Anda dan klik tautan untuk mengatur ulang kata
-            sandi.
-          </AuthSubtitle>
-        </AuthHeading>
-      </AuthCard>
-    )
+    return <ForgotPasswordSent email={actionData.email} />
   }
 
   return (

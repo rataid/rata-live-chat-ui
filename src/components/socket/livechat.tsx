@@ -8,21 +8,29 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 import {
   LIVECHAT_MESSAGES_PAGE_SIZE,
   getLiveChatMessages,
+  getLiveChatUnreadCount,
 } from '@/api/livechat/messages'
 import { uploadLivechatFile } from '@/api/livechat/upload'
+import { handleApiError } from '@/api/shared/error'
 import { getToken, isTokenValid, removeToken } from '@/components/auth'
-import { LIVECHAT_CLINIC_NAME } from '@/constants/livechat'
+import { PORTAL_NAME } from '@/constants'
 import {
   MessageDirection,
   MessageStatus,
   MessageType,
 } from '@/constants/message'
 import { isNotificationMuted } from '@/features/livechat/notification-preference'
+import { isWebPushSubscribed } from '@/features/livechat/push/push-client'
+import {
+  clearLiveChatAppBadge,
+  closeLiveChatNotifications,
+  setLiveChatAppBadge,
+} from '@/libs/app-badge'
 import { isSessionExpired, refreshAccessToken } from '@/libs/session'
 import {
   ChatMessage,
@@ -52,43 +60,44 @@ const statusMap: Partial<Record<MessageStatus, ChatMessageStatus>> = {
 
 const isLocalId = (id: string) => id.startsWith('local-')
 
-function isReadingLiveChat() {
-  return window.location.pathname.startsWith('/livechat') && !document.hidden
+// Matches BE readMessagesByCustomerLivechat: clinic → patient, delivered, not system rows.
+const NON_CHAT_MESSAGE_TYPES = new Set([
+  21, // EVENT
+  22, // SYSTEM
+  23, // NOTES
+])
+
+function isUnreadClinicMessage(message: LivechatServerMessage) {
+  return (
+    message.direction === MessageDirection.OUTGOING &&
+    message.status === MessageStatus.DELIVERED &&
+    !NON_CHAT_MESSAGE_TYPES.has(message.type)
+  )
 }
 
-// Chrome keeps requireInteraction notifications open. Firefox and Safari
-// close that popup on their own, so those browsers also get an in-page notice.
-function systemNotificationStaysOpen() {
-  const ua = navigator.userAgent
-  return (
-    /Chrome|Chromium|Edg|OPR|SamsungBrowser/.test(ua) &&
-    !/Firefox|FxiOS/.test(ua)
-  )
+function isReadingLiveChat() {
+  return window.location.pathname.startsWith('/livechat') && !document.hidden
 }
 
 function notifyClinicMessage(message: LivechatServerMessage) {
   if (message.direction !== MessageDirection.OUTGOING) return
   if (isNotificationMuted()) return
   if (isReadingLiveChat()) return
+  // Hidden page with Web Push active: the SW shows this message (it only
+  // skips push while a page is visible). Showing it here too duplicates on
+  // iOS, which does not collapse notifications by tag.
+  if (document.hidden && isWebPushSubscribed()) return
 
-  const body = message.body || 'You have a new message.'
+  const body = message.body || 'Anda memiliki pesan baru.'
 
-  // Always show a local notification while this page/socket is alive.
-  // Web Push covers the fully-closed case; gating on subscription hid the
-  // working pre-PWA path and left MIUI/iOS waiting on delayed push only.
+  // System notification only — no in-app snackbar. While the app is on
+  // screen the socket owns this alert; Web Push covers a hidden or closed app.
   if (
     typeof Notification !== 'undefined' &&
     Notification.permission === 'granted'
   ) {
     void showSystemNotification(body, message.id)
   }
-
-  if (systemNotificationStaysOpen()) return
-
-  showToast(
-    { type: 'info', title: LIVECHAT_CLINIC_NAME, message: body },
-    { autoClose: false, closeButton: true }
-  )
 }
 
 async function showSystemNotification(body: string, messageId: string) {
@@ -99,6 +108,7 @@ async function showSystemNotification(body: string, messageId: string) {
       await registration.showNotification('Smile Hub', {
         body,
         tag: `livechat-${messageId}`,
+        data: { url: '/livechat', messageId },
         icon: '/icons/icon-192.png',
         requireInteraction: true,
         silent: false,
@@ -156,9 +166,10 @@ function toChatMessage(message: LivechatServerMessage): ChatMessage {
     return {
       id: message.id,
       direction: fromClinic ? 'incoming' : 'outgoing',
-      senderName: fromClinic ? LIVECHAT_CLINIC_NAME : undefined,
+      senderName: fromClinic ? PORTAL_NAME : undefined,
       body: button.body ?? message.body ?? '',
       createdAt: message.createdAt,
+      unread: isUnreadClinicMessage(message),
       quickReplies: button.buttons.map(({ id, text }) => ({
         label: text,
         value: id,
@@ -169,19 +180,19 @@ function toChatMessage(message: LivechatServerMessage): ChatMessage {
   return {
     id: message.id,
     direction: fromClinic ? 'incoming' : 'outgoing',
-    senderName: fromClinic ? LIVECHAT_CLINIC_NAME : undefined,
+    senderName: fromClinic ? PORTAL_NAME : undefined,
     type: message.type,
     mediaUrl,
     filename,
     body:
       message.type === MessageType.TEXT
         ? message.body ?? ''
-        : message.body ||
-          (mediaUrl ? '' : 'This message type is not supported yet.'),
+        : message.body || (mediaUrl ? '' : 'Jenis pesan ini belum didukung.'),
     createdAt: message.createdAt,
     status: fromClinic
       ? undefined
       : (message.status && statusMap[message.status]) || 'sent',
+    unread: isUnreadClinicMessage(message),
   }
 }
 
@@ -200,12 +211,15 @@ type LiveChatContextValue = {
   loadOlder: () => void
   // Marks the clinic's messages as read (chatRoom.readMessages)
   readMessages: () => void
+  // Clinic replies not yet read by the patient (for Hubungi Kami badge)
+  unreadCount: number
 }
 
 const LiveChatContext = createContext<LiveChatContextValue | null>(null)
 
 export function LiveChatProvider({ children }: PropsWithChildren) {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
 
   const pendingIdsRef = useRef<string[]>([])
 
@@ -214,12 +228,26 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
 
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [status, setStatus] = useState<LiveChatStatus>('connecting')
+  // GET /livechat/unread-count; socket replies add 1 until the next refresh
+  const [unreadCount, setUnreadCount] = useState(0)
 
   // History (GET /livechat/messages, newest first, cursor = oldest id)
   const [isLoadingHistory, setIsLoadingHistory] = useState(true)
   const [isLoadingOlder, setIsLoadingOlder] = useState(false)
   const [hasOlder, setHasOlder] = useState(false)
   const [historyError, setHistoryError] = useState(false)
+
+  const refreshUnreadCount = useCallback(async () => {
+    try {
+      // The chat page marks everything read; a late response must not undo it
+      const count = isReadingLiveChat() ? 0 : await getLiveChatUnreadCount()
+      setUnreadCount(count)
+      return count
+    } catch {
+      // Keep the last known count
+      return undefined
+    }
+  }, [])
 
   const addFromServer = useCallback((items: LivechatServerMessage[]) => {
     if (items[0]?.chatRoomId) chatRoomIdRef.current = items[0].chatRoomId
@@ -251,12 +279,8 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
       const items = await getLiveChatMessages({ cursor: oldest.id })
       addFromServer(items)
       setHasOlder(items.length === LIVECHAT_MESSAGES_PAGE_SIZE)
-    } catch {
-      showToast({
-        type: 'error',
-        title: 'Failed to Load Messages',
-        message: 'Please try again in a moment.',
-      })
+    } catch (error) {
+      handleApiError(error, { title: 'Gagal Memuat Pesan' })
     } finally {
       setIsLoadingOlder(false)
     }
@@ -274,6 +298,7 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
 
     const signInAgain = () => {
       removeToken()
+      void clearLiveChatAppBadge()
       showToast({
         type: 'error',
         title: 'Session Expired',
@@ -313,7 +338,10 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
           recovering = false
         })
     }
-    const onConnect = () => setStatus('connected')
+    const onConnect = () => {
+      setStatus('connected')
+      void refreshUnreadCount()
+    }
     const onDisconnect = (reason: string) => {
       setStatus('reconnecting')
       if (reason === 'io server disconnect') recover()
@@ -346,6 +374,9 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
       chatRoomIdRef.current = chatRoom.id
       addFromServer([message])
       notifyClinicMessage(message)
+      if (isUnreadClinicMessage(message) && !isReadingLiveChat()) {
+        setUnreadCount((count) => count + 1)
+      }
     }
 
     // Status of the patient's own messages (sent → delivered → read)
@@ -384,7 +415,7 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
       socket.disconnect()
       pendingIdsRef.current = []
     }
-  }, [addFromServer, loadLatest, navigate])
+  }, [addFromServer, loadLatest, navigate, refreshUnreadCount])
 
   // Shows the message right away; message.sent only confirms it
   const sendOptimistic = useCallback(
@@ -430,6 +461,15 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
     if (!id || !livechatSocket.connected) return
 
     readLivechatMessages({ id })
+    setUnreadCount(0)
+    // Next visit scrolls to the bottom, not to replies already read
+    setMessages((prev) =>
+      prev.some((message) => message.unread)
+        ? prev.map((message) =>
+            message.unread ? { ...message, unread: false } : message
+          )
+        : prev
+    )
   }, [])
 
   const sendFile = useCallback(async (file: File) => {
@@ -462,16 +502,43 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
         mediaKey: asset.id,
         filename: asset.name || file.name,
       })
-    } catch {
+    } catch (error) {
       setMessages((prev) => prev.filter((message) => message.id !== tempId))
       URL.revokeObjectURL(localUrl)
-      showToast({
-        type: 'error',
-        title: 'Upload Failed',
-        message: 'The file could not be sent. Please try again.',
+      handleApiError(error, {
+        title: 'Gagal Mengirim File',
+        fallback: 'File tidak dapat dikirim. Silakan coba lagi.',
       })
     }
   }, [])
+
+  // iOS home-screen PWAs do not badge from notifications alone; keep the
+  // Badging API in sync with clinic replies the patient has not opened yet.
+  // While hidden (iPhone background), the SW owns the badge and adds 1 per
+  // push, so the app stays out of it to avoid counting a reply twice.
+  useEffect(() => {
+    if (!document.hidden) void setLiveChatAppBadge(unreadCount)
+  }, [unreadCount])
+
+  // App shown again (icon, notification, or back from the background)
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return
+      if (isReadingLiveChat()) {
+        // Entering the chat reads everything: clear badge and shade together
+        void closeLiveChatNotifications()
+        void setLiveChatAppBadge(0)
+        return
+      }
+      // Replace what the SW counted in the background with the server count
+      void refreshUnreadCount().then((count) => {
+        if (count !== undefined) void setLiveChatAppBadge(count)
+      })
+    }
+    onVisible()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [pathname, refreshUnreadCount])
 
   const value = useMemo(
     () => ({
@@ -487,6 +554,7 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
       isLoadingOlder,
       loadOlder,
       readMessages,
+      unreadCount,
     }),
     [
       messages,
@@ -501,6 +569,7 @@ export function LiveChatProvider({ children }: PropsWithChildren) {
       isLoadingOlder,
       loadOlder,
       readMessages,
+      unreadCount,
     ]
   )
 

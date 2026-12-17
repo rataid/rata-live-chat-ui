@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
+import { useSearchParams } from 'react-router-dom'
 
 import { useLiveChat } from '@/components/socket'
-import { LIVECHAT_CLINIC_NAME } from '@/constants/livechat'
+import { PORTAL_NAME } from '@/constants'
 
 import { ChatEditor } from '../components/chat-editor'
 import { ChatHeader } from '../components/chat-header'
@@ -13,8 +14,8 @@ import {
 } from '../components/chat.style'
 
 const statusText = {
-  connecting: 'Connecting to the clinic...',
-  reconnecting: 'Connection lost. Reconnecting...',
+  connecting: 'Menghubungkan...',
+  reconnecting: 'Koneksi terputus. Menghubungkan kembali...',
 }
 
 export function LiveChatPage() {
@@ -37,6 +38,12 @@ export function LiveChatPage() {
     (message) => message.direction === 'incoming'
   )?.id
 
+  const [searchParams] = useSearchParams()
+  const scrollToId = [
+    searchParams.get('message'),
+    messages.find((message) => message.unread)?.id,
+  ].find((id) => id && messages.some((message) => message.id === id))
+
   useEffect(() => {
     if (status === 'connected' && lastIncomingId) readMessages()
   }, [status, lastIncomingId, readMessages])
@@ -44,12 +51,7 @@ export function LiveChatPage() {
   return (
     <ChatPageWrapper>
       <ChatPageContainer>
-        <ChatHeader
-          title="Tanam Live Chat"
-          subtitle="Klinik Tanam"
-          mobileTitle={LIVECHAT_CLINIC_NAME}
-          mobileSubtitle="Live Chat Platform"
-        />
+        <ChatHeader title={PORTAL_NAME} mobileTitle={PORTAL_NAME} />
         {status !== 'connected' && (
           <ChatStatusBar role="status">{statusText[status]}</ChatStatusBar>
         )}
@@ -61,6 +63,7 @@ export function LiveChatPage() {
           hasOlder={hasOlder}
           isLoadingOlder={isLoadingOlder}
           onLoadOlder={loadOlder}
+          scrollToId={scrollToId ?? undefined}
           onQuickReply={(reply) => sendMessageButton(reply.label)}
           quickRepliesDisabled={status !== 'connected'}
         />

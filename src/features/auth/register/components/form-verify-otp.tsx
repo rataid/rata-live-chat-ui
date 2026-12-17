@@ -40,6 +40,7 @@ import {
   getRegisterOtpCooldown,
   setRegisterOtpResendAt,
 } from '../register-session'
+import { useRegisterStatus } from '../use-register-status'
 
 export const RESEND_OTP_COOLDOWN = 1 * 60
 
@@ -69,6 +70,14 @@ function OtpForm({ otpFailed }: { otpFailed: boolean }) {
     return () => clearTimeout(timer)
   }, [cooldown])
 
+  // OTP finished elsewhere (e.g. the browser) → login. Otherwise keep the
+  // resend countdown in step with the backend.
+  useRegisterStatus((retryAfterSeconds) => {
+    if (retryAfterSeconds === undefined) return
+    setRegisterOtpResendAt(retryAfterSeconds)
+    setCooldown(retryAfterSeconds)
+  })
+
   const [isResending, setIsResending] = useState(false)
 
   const handleResend = async () => {
@@ -82,8 +91,8 @@ function OtpForm({ otpFailed }: { otpFailed: boolean }) {
       })
       showToast({
         type: 'success',
-        title: 'OTP Sent',
-        message: `A new OTP code has been sent to ${maskPhone(phone)}.`,
+        title: 'OTP Terkirim!',
+        message: `Kode OTP telah dikirim ke ${maskPhone(phone)}.`,
       })
       const retryAfterSeconds =
         res.data?.retryAfterSeconds ?? RESEND_OTP_COOLDOWN
