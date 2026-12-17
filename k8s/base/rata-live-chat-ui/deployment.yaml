@@ -17,6 +17,7 @@ spec:
       containers:
         - name: rata-live-chat
           image: registry.rata.id/rata-live-chat-ui:placeholder
+          imagePullPolicy: Always
           ports:
             - containerPort: 80
           resources:
