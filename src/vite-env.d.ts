@@ -6,6 +6,8 @@ interface ImportMetaEnv {
   readonly VITE_RECAPTCHA_SITE_KEY: string
   readonly VITE_RECAPTCHA_ENABLED: string
   readonly VITE_WHATSAPP_NUMBER_CONTACT_US: string
+  readonly VITE_UMAMI_SCRIPT_URL?: string
+  readonly VITE_UMAMI_WEBSITE_ID?: string
   // more env variables...
 }
 
